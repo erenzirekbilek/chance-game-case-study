@@ -3,11 +3,16 @@ from pathlib import Path
 BASE_DIR = Path(__file__).resolve().parent.parent
 
 SECRET_KEY = 'django-insecure-oz2jwota^bpj43^fw51r4lm+4ko!o6s@82usetb(-%dhuctcc*'
+
 DEBUG = True
+
 ALLOWED_HOSTS = []
 
-# --- UYGULAMALAR (Daphne ve Channels kaldırıldı) ---
+# ===================== APPS =====================
+
 INSTALLED_APPS = [
+    'daphne',          # ✅ EN BAŞTA
+
     'django.contrib.admin',
     'django.contrib.auth',
     'django.contrib.contenttypes',
@@ -15,11 +20,13 @@ INSTALLED_APPS = [
     'django.contrib.messages',
     'django.contrib.staticfiles',
 
-    # Third Party Apps
+    'channels',        # ✅
+
+    # Third Party
     'rest_framework',
     'corsheaders',
 
-    # Your Apps
+    # Local Apps
     'users',
     'games',
     'core',
@@ -27,11 +34,7 @@ INSTALLED_APPS = [
 
 AUTH_USER_MODEL = 'users.User'
 
-REST_FRAMEWORK = {
-    'DEFAULT_AUTHENTICATION_CLASSES': (
-        'rest_framework_simplejwt.authentication.JWTAuthentication',
-    ),
-}
+# ===================== MIDDLEWARE =====================
 
 MIDDLEWARE = [
     'corsheaders.middleware.CorsMiddleware',
@@ -43,6 +46,12 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+CORS_ALLOWED_ORIGINS = [
+    "http://localhost:3000",
+]
+
+# ===================== URL / TEMPLATE =====================
 
 ROOT_URLCONF = 'chance_game_backend.urls'
 
@@ -61,10 +70,13 @@ TEMPLATES = [
     },
 ]
 
-# WSGI geri geldi, ASGI ve Channels Layer kaldırıldı
+# ===================== ASGI / WSGI =====================
+
+ASGI_APPLICATION = 'chance_game_backend.asgi.application'
 WSGI_APPLICATION = 'chance_game_backend.wsgi.application'
 
-# Database
+# ===================== DATABASE =====================
+
 DATABASES = {
     'default': {
         'ENGINE': 'django.db.backends.sqlite3',
@@ -72,7 +84,16 @@ DATABASES = {
     }
 }
 
-# Password validation
+# ===================== CHANNELS =====================
+
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    },
+}
+
+# ===================== AUTH / I18N =====================
+
 AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.UserAttributeSimilarityValidator'},
     {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator'},
@@ -80,18 +101,20 @@ AUTH_PASSWORD_VALIDATORS = [
     {'NAME': 'django.contrib.auth.password_validation.NumericPasswordValidator'},
 ]
 
-# Internationalization
 LANGUAGE_CODE = 'en-us'
 TIME_ZONE = 'UTC'
 USE_I18N = True
 USE_TZ = True
 
-# Static & Media
+# ===================== STATIC / MEDIA =====================
+
 STATIC_URL = 'static/'
 STATICFILES_DIRS = [BASE_DIR / "static"]
+
 MEDIA_URL = '/media/'
 MEDIA_ROOT = BASE_DIR / "media"
 
-CORS_ALLOWED_ORIGINS = ["http://localhost:3000"]
-
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
+
+ASGI_APPLICATION = 'chance_game_backend.asgi.application'
+
