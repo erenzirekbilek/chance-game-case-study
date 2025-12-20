@@ -1,5 +1,5 @@
 from rest_framework import serializers
-from .models import User
+from .models import User, Transaction
 from django.contrib.auth.password_validation import validate_password
 
 class UserSerializer(serializers.ModelSerializer):
@@ -24,3 +24,15 @@ class UserSerializer(serializers.ModelSerializer):
         user.set_password(validated_data['password'])  # Şifre hashlenir
         user.save()
         return user
+    
+# --- YENİ EKLENEN KISIM BURASI ---
+# React tarafında "Hesap Hareketleri" tablosunu basmak için bu serializer'ı kullanacağız
+class TransactionSerializer(serializers.ModelSerializer):
+    username = serializers.ReadOnlyField(source='user.username') # User ID yerine direkt isim görsek daha iyi olur
+
+    class Meta:
+        model = Transaction
+        fields = [
+            'id', 'username', 'user', 'amount', 'transaction_type', 
+            'old_balance', 'new_balance', 'description', 'created_at'
+        ]

@@ -1,8 +1,8 @@
 from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework import status, permissions
-from .serializers import UserSerializer
-from .models import User
+from .serializers import UserSerializer, TransactionSerializer # TransactionSerializer eklendi
+from .models import User, Transaction # Transaction modeli eklendi
 from django.contrib.auth import authenticate
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.db.models import Sum
@@ -42,7 +42,8 @@ class AdminStatsView(APIView):
         stats = {
             "totalUsers": User.objects.count(),
             "activeGames": 0,
-            "totalCoins": User.objects.aggregate(Sum('coin'))['coin__sum'] or 0
+            "totalCoins": User.objects.aggregate(Sum('coin'))['coin__sum'] or 0,
+            "totalTransactions": Transaction.objects.count() # Yeni istatistik
         }
         return Response(stats)
 
@@ -61,6 +62,7 @@ class AdminUserManagementView(APIView):
     def patch(self, request, pk):
         try:
             user = User.objects.get(pk=pk)
+            # NOT: signals.py dosyan hazırsa, serializer.save() otomatik Transaction oluşturur.
             serializer = UserSerializer(user, data=request.data, partial=True)
             if serializer.is_valid():
                 serializer.save()
@@ -77,8 +79,18 @@ class AdminUserManagementView(APIView):
         except User.DoesNotExist:
             return Response({"error": "Kullanıcı bulunamadı"}, status=status.HTTP_404_NOT_FOUND)
 
-# 5. İşlem Geçmişi
+# 5. İşlem Geçmişi (GÜNCELLENDİ)
 class AdminTransactionView(APIView):
     permission_classes = [permissions.IsAdminUser]
     def get(self, request):
-        return Response([])
+        # Arama (Query Param) desteği ekledik
+        search = request.query_params.get('search', None)
+        if search:
+            # Kullanıcı adına göre filtreleme yapar
+            transactions = Transaction.objects.filter(user__username__icontains=search)
+        else:
+            transactions = Transaction.objects.all()
+        
+        # Veriyi serileştirip gönderiyoruz
+        serializer = TransactionSerializer(transactions, many=True)
+        return Response(serializer.data)
