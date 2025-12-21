@@ -94,3 +94,12 @@ class AdminTransactionView(APIView):
         # Veriyi serileştirip gönderiyoruz
         serializer = TransactionSerializer(transactions, many=True)
         return Response(serializer.data)
+    
+    # 6. Kullanıcı Detayı (Current User)
+class UserDetailView(APIView):
+    permission_classes = [permissions.IsAuthenticated]
+    
+    def get(self, request):
+        """GET /api/users/me/"""
+        serializer = UserSerializer(request.user)
+        return Response(serializer.data)
