@@ -1,216 +1,190 @@
+from asgiref.sync import sync_to_async
 import json
+import jwt
 import random
 from channels.generic.websocket import AsyncWebsocketConsumer
-from channels.db import database_sync_to_async
+from django.conf import settings
+from urllib.parse import parse_qs
 
-# ============================================
-# Global Room State (In-Memory)
-# ============================================
 ROOMS = {}
 
 class GameConsumer(AsyncWebsocketConsumer):
-    """
-    WebSocket Consumer: ws://127.0.0.1:8000/ws/game/{room_id}/
-    """
 
     async def connect(self):
-        self.room_id = self.scope["url_route"]["kwargs"]["room_id"]
+        # 1. Token Doğrulama (Aynı bıraktık)
+        query_string = self.scope['query_string'].decode('utf-8')
+        params = parse_qs(query_string)
+        token = params.get('token', [None])[0]
+
+        if not token:
+            await self.close(code=4002)
+            return
+
+        try:
+            decoded_data = jwt.decode(token, settings.SECRET_KEY, algorithms=['HS256'])
+            self.user = await self.get_user(decoded_data['user_id'])
+            self.scope['user'] = self.user
+        except (jwt.ExpiredSignatureError, jwt.InvalidTokenError):
+            await self.close(code=4001)
+            return
+
+        self.room_id = str(self.scope["url_route"]["kwargs"]["room_id"])
         self.group_name = f"game_{self.room_id}"
-        self.user = self.scope["user"]
 
-        # Group'a katıl
-        await self.channel_layer.group_add(self.group_name, self.channel_name)
-        await self.accept()
-
-        print(f"✅ User {self.user.username} connected to room {self.room_id}")
-
-        # ===== Room State'i Initialize Et =====
+        # 2. Oda Bilgilerini Veritabanından ve Modellerden Çek
         if self.room_id not in ROOMS:
+            room_db = await self.get_room_from_db(self.room_id)
+            if not room_db:
+                await self.close(code=4004)
+                return
+
+            # BetLevel modelindeki ayarları alıyoruz
+            settings_obj = room_db.bet_level 
+            
             ROOMS[self.room_id] = {
-                "players": {},  # {user_id: username}
-                "secret_number": random.randint(1, 100),
-                "turn": None,
+                "players": {},
                 "started": False,
-                "bets": {},  # {user_id: bet_amount}
-                "status": "waiting"
+                "turn": None,
+                "entry_fee": settings_obj.required_balance, # Lobi giriş ücreti
+                "min_val": settings_obj.min_bet,            # Lobi min sayı
+                "max_val": settings_obj.max_bet,            # Lobi max sayı
+                "secret": random.randint(settings_obj.min_bet, settings_obj.max_bet)
             }
 
         room = ROOMS[self.room_id]
+        room["players"][self.user.id] = self.user.username
 
-        # User zaten oyunda mı? (Hafıza)
-        if self.user.id not in room["players"]:
-            room["players"][self.user.id] = self.user.username
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.accept()
 
-        # Tüm oyunculara katılım bildir
-        await self.channel_layer.group_send(
-            self.group_name,
-            {
-                "type": "broadcast_message",
-                "data": {
-                    "type": "player_joined",
-                    "username": self.user.username,
-                    "total_players": len(room["players"]),
-                    "max_players": 2
-                }
+        # Herkese yeni oyuncu katıldığını bildir
+        await self.channel_layer.group_send(self.group_name, {
+            "type": "broadcast_message",
+            "data": {
+                "type": "player_joined",
+                "username": self.user.username,
+                "players": room["players"],
+                "count": len(room["players"])
             }
-        )
+        })
 
-        # ===== 2 Oyuncu Varsa Oyun Başla =====
+        # 3. Oyun Başlatma (Dinamik Ayarlarla)
         if len(room["players"]) == 2 and not room["started"]:
             room["started"] = True
             room["turn"] = random.choice(list(room["players"].keys()))
-            room["status"] = "playing"
+            
+            # Gizli sayıyı lobi aralığına göre tekrar üret (Garanti olsun)
+            room["secret"] = random.randint(room["min_val"], room["max_val"])
 
-            for player_id in room["players"]:
-                room["bets"][player_id] = 100
-
-            await self.channel_layer.group_send(
-                self.group_name,
-                {
-                    "type": "broadcast_message",
-                    "data": {
-                        "type": "game_start",
-                        "message": "🎮 Oyun başladı!",
-                        "turn": room["turn"],
-                        "players": room["players"],
-                        "bets": room["bets"],
-                        "secret_number": None
-                    }
+            await self.channel_layer.group_send(self.group_name, {
+                "type": "broadcast_message",
+                "data": {
+                    "type": "game_start",
+                    "turn": room["turn"],
+                    "turn_username": room["players"][room["turn"]],
+                    "min": room["min_val"],
+                    "max": room["max_val"],
+                    "entry_fee": room["entry_fee"]
                 }
-            )
+            })
 
     async def receive(self, text_data):
-        try:
-            data = json.loads(text_data)
-        except json.JSONDecodeError:
-            await self.send(text_data=json.dumps({"type": "error", "message": "Geçersiz JSON"}))
-            return
-
+        data = json.loads(text_data)
         room = ROOMS.get(self.room_id)
-        if not room or not room["started"]:
-            await self.send(text_data=json.dumps({"type": "error", "message": "Oyun başlamadı"}))
+
+        if not room or not room["started"] or room["turn"] != self.user.id:
             return
 
-        if room["turn"] != self.user.id:
-            await self.send(text_data=json.dumps({"type": "error", "message": "Sırası değil!"}))
+        try:
+            guess_number = int(data.get("guess"))
+        except (ValueError, TypeError):
             return
 
-        guess = data.get("guess")
-        secret = room["secret_number"]
-
-        correct = False
-        if guess == "higher" and secret > 50:
-            correct = True
-        elif guess == "lower" and secret < 50:
-            correct = True
-
+        correct = guess_number == room["secret"]
+        
         if correct:
             await self.finish_game(room, self.user.id)
         else:
-            players_list = list(room["players"].keys())
-            next_turn = players_list[1] if players_list[0] == self.user.id else players_list[0]
+            hint = "higher" if guess_number < room["secret"] else "lower"
+            players = list(room["players"].keys())
+            next_turn = players[1] if players[0] == self.user.id else players[0]
             room["turn"] = next_turn
 
-            await self.channel_layer.group_send(
-                self.group_name,
-                {
-                    "type": "broadcast_message",
-                    "data": {
-                        "type": "guess_result",
-                        "username": self.user.username,
-                        "guess": guess,
-                        "correct": False,
-                        "next_turn": next_turn,
-                        "next_turn_username": room["players"][next_turn]
-                    }
-                }
-            )
-
-    async def finish_game(self, room, winner_id):
-        loser_id = [p for p in room["players"] if p != winner_id][0]
-        bet_amount = room["bets"].get(winner_id, 100)
-
-        await self.update_balances(winner_id, loser_id, bet_amount)
-
-        await self.channel_layer.group_send(
-            self.group_name,
-            {
+            await self.channel_layer.group_send(self.group_name, {
                 "type": "broadcast_message",
                 "data": {
-                    "type": "game_over",
-                    "winner_id": winner_id,
-                    "winner_username": room["players"][winner_id],
-                    "secret_number": room["secret_number"],
-                    "prize": bet_amount * 2
+                    "type": "guess_result",
+                    "username": self.user.username,
+                    "guess": guess_number,
+                    "correct": False,
+                    "hint": hint,
+                    "next_turn": next_turn,
+                    "next_turn_username": room["players"][next_turn]
                 }
+            })
+
+    async def finish_game(self, room, winner_id):
+        players = list(room["players"].keys())
+        loser_id = [pid for pid in players if pid != winner_id][0]
+        
+        # Dinamik ücreti kullanıyoruz
+        bet = room["entry_fee"]
+
+        # Bakiyeleri veritabanında güncelle
+        await self.update_balance(winner_id, loser_id, bet)
+
+        await self.channel_layer.group_send(self.group_name, {
+            "type": "broadcast_message",
+            "data": {
+                "type": "game_over",
+                "winner_id": winner_id,
+                "winner_username": room["players"][winner_id],
+                "secret": room["secret"],
+                "prize": bet # Kazanan rakibinden bu kadar coin alır
             }
-        )
+        })
 
-        room["status"] = "finished"
-        if self.room_id in ROOMS:
-            del ROOMS[self.room_id]
+        ROOMS.pop(self.room_id, None)
+        await self.clear_room_in_db()
 
-    @database_sync_to_async
-    def update_balances(self, winner_id, loser_id, bet_amount):
+    # --- VERİTABANI İŞLEMLERİ (Sadece gerekli olanlar) ---
+
+    @sync_to_async
+    def get_room_from_db(self, room_id):
+        from games.models import Room
+        return Room.objects.select_related('bet_level').filter(id=room_id).first()
+
+    @sync_to_async
+    def get_user(self, user_id):
+        from django.contrib.auth import get_user_model
+        return get_user_model().objects.get(id=user_id)
+
+    @sync_to_async
+    def update_balance(self, winner_id, loser_id, bet):
         from django.contrib.auth import get_user_model
         User = get_user_model()
         try:
             winner = User.objects.get(id=winner_id)
             loser = User.objects.get(id=loser_id)
-            winner.coin += bet_amount * 2
-            loser.coin -= bet_amount
-            winner.save()
+
+            loser.coin = (loser.coin or 0) - bet
+            winner.coin = (winner.coin or 0) + bet
+
             loser.save()
-            print(f"💰 {winner.username} +{bet_amount * 2}, {loser.username} -{bet_amount}")
-        except Exception as e:
-            print(f"Bakiye güncelleme hatası: {e}")
+            winner.save()
+        except:
+            pass
+
+    @sync_to_async
+    def clear_room_in_db(self):
+        from games.models import Room
+        Room.objects.filter(id=self.room_id).delete()
 
     async def broadcast_message(self, event):
-        await self.send(text_data=json.dumps(event["data"]))
+        await self.send(json.dumps(event["data"]))
 
     async def disconnect(self, close_code):
-        """
-        Oyuncu ayrıldığında hem ROOMS sözlüğünden hem Veritabanından siler.
-        """
-        # 1. Veritabanından (Room.users) kullanıcıyı çıkar
-        await self.remove_user_from_room_db()
-
         room = ROOMS.get(self.room_id)
         if room and self.user.id in room["players"]:
             del room["players"][self.user.id]
-
-            if room["started"]:
-                await self.channel_layer.group_send(
-                    self.group_name,
-                    {
-                        "type": "broadcast_message",
-                        "data": {
-                            "type": "player_disconnected",
-                            "username": self.user.username,
-                            "message": f"{self.user.username} oyundan ayrıldı!"
-                        }
-                    }
-                )
-
-            if len(room["players"]) == 0:
-                if self.room_id in ROOMS:
-                    del ROOMS[self.room_id]
-
         await self.channel_layer.group_discard(self.group_name, self.channel_name)
-        print(f"❌ User {self.user.username} disconnected from room {self.room_id}")
-
-    @database_sync_to_async
-    def remove_user_from_room_db(self):
-        """
-        Oda listesinin güncel kalması için ManyToMany alanından kullanıcıyı siler.
-        """
-        from games.models import Room # Model yolunun 'games.models' olduğundan emin ol
-        try:
-            room_obj = Room.objects.get(id=self.room_id)
-            room_obj.users.remove(self.user)
-            # Eğer odada kimse kalmadıysa bekleme durumuna al
-            if room_obj.users.count() == 0:
-                room_obj.status = 'waiting'
-            room_obj.save()
-        except Exception as e:
-            print(f"Veritabanından kullanıcı çıkarma hatası: {e}")

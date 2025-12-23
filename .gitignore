@@ -6,8 +6,7 @@ db.sqlite3
 venv/
 
 # Frontend (React)
-node_modules/
-build/
+frontend/
 
 # OS
 .DS_Store

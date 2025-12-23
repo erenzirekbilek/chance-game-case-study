@@ -11,7 +11,6 @@ class User(AbstractUser):
     age = models.PositiveIntegerField(null=True, blank=True)
     role = models.CharField(max_length=10, choices=ROLE_CHOICES, default='user')
     coin = models.IntegerField(default=1000)
-
     REQUIRED_FIELDS = ['email', 'age']
 
     def __str__(self):
